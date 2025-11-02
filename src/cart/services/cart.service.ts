@@ -1,62 +1,78 @@
 import { Injectable } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
-import { Cart, CartStatuses } from '../models';
-import { PutCartPayload } from 'src/order/type';
+import { CartStatuses } from '../models';
+import { PutCartPayload } from '../types';
+import { Repository } from 'typeorm';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Cart } from '../entities/cart';
+import { CartItem } from '../entities/cart-item';
 
 @Injectable()
 export class CartService {
-  private userCarts: Record<string, Cart> = {};
+  constructor(
+    @InjectRepository(Cart)
+    private readonly cartRepository: Repository<Cart>,
+    @InjectRepository(CartItem)
+    private readonly cartItemRepository: Repository<CartItem>,
+  ) {}
 
-  findByUserId(userId: string): Cart {
-    return this.userCarts[userId];
+  async findByUserId(userId: string): Promise<Cart> {
+    console.log('service: findByUserId: userId: ', userId);
+    return this.cartRepository.findOne({
+      where: { user_id: userId, status: CartStatuses.OPEN },
+      order: {
+        items: {
+          created_at: 'ASC',
+        },
+      },
+    });
   }
 
-  createByUserId(user_id: string): Cart {
-    const timestamp = Date.now();
-
-    const userCart = {
-      id: randomUUID(),
+  async createByUserId(user_id: string): Promise<Cart> {
+    const newCart = this.cartRepository.create({
       user_id,
-      created_at: timestamp,
-      updated_at: timestamp,
       status: CartStatuses.OPEN,
-      items: [],
-    };
-
-    this.userCarts[user_id] = userCart;
-
-    return userCart;
+    });
+    return this.cartRepository.save(newCart);
   }
 
-  findOrCreateByUserId(userId: string): Cart {
-    const userCart = this.findByUserId(userId);
-
-    if (userCart) {
-      return userCart;
+  async findOrCreateByUserId(userId: string): Promise<Cart> {
+    let cart = await this.findByUserId(userId);
+    if (!cart) {
+      cart = await this.createByUserId(userId);
     }
-
-    return this.createByUserId(userId);
+    return cart;
   }
 
-  updateByUserId(userId: string, payload: PutCartPayload): Cart {
-    const userCart = this.findOrCreateByUserId(userId);
+  async updateByUserId(userId: string, payload: PutCartPayload): Promise<Cart> {
+    const cart = await this.findOrCreateByUserId(userId);
 
-    const index = userCart.items.findIndex(
-      ({ product }) => product.id === payload.product.id,
+    const existingItem = cart.items.find(
+      (item) => item.product_id === payload.product_id,
     );
 
-    if (index === -1) {
-      userCart.items.push(payload);
-    } else if (payload.count === 0) {
-      userCart.items.splice(index, 1);
-    } else {
-      userCart.items[index] = payload;
+    if (existingItem) {
+      if (payload.count === 0) {
+        await this.cartItemRepository.remove(existingItem);
+      } else {
+        existingItem.count = payload.count;
+        await this.cartItemRepository.save(existingItem);
+      }
+    } else if (payload.count > 0) {
+      const newItem = this.cartItemRepository.create({
+        product_id: payload.product_id,
+        count: payload.count,
+        cart,
+      });
+      await this.cartItemRepository.save(newItem);
     }
 
-    return userCart;
+    return this.findOrCreateByUserId(userId);
   }
 
-  removeByUserId(userId): void {
-    this.userCarts[userId] = null;
+  async removeByUserId(userId: string): Promise<void> {
+    const cart = await this.findByUserId(userId);
+    if (cart) {
+      await this.cartRepository.remove(cart);
+    }
   }
 }
